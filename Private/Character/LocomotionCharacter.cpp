@@ -12,6 +12,9 @@
 #include "GameFramework/Controller.h"
 #include "Combat/CombatComponent.h"
 #include "Kismet/KismetMathLibrary.h"
+#include "Kismet/GameplayStatics.h"
+#include "PhysicalMaterials/PhysicalMaterial.h" 
+#include "Net/UnrealNetwork.h"
 #include "Player/LocomotionPlayerController.h"
 
 
@@ -40,6 +43,8 @@ ALocomotionCharacter::ALocomotionCharacter()
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->TargetArmLength = 300.0f;
+	CameraBoom->SetRelativeLocation(FVector(0.0f, 0.0f, 60.0f));
+	CameraBoom->SocketOffset = FVector(0.0f, 20.0f, 0.0f);
 	CameraBoom->bUsePawnControlRotation = true;
 
 	// Create a follow camera
@@ -61,12 +66,14 @@ ALocomotionCharacter::ALocomotionCharacter()
 void ALocomotionCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
+	DOREPLIFETIME_CONDITION(ALocomotionCharacter, ReplicatedAcceleration, COND_SimulatedOnly); // NEW: owner and server already know their acceleration; only other clients need it
 }
 
 void ALocomotionCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	
+	GetMesh()->AddTickPrerequisiteActor(this); // NEW: the mesh (and its ABP) updates after this character's Tick,it always reads AO_Yaw from the same frame
 	
 	if (ALocomotionPlayerController* PC = Cast<ALocomotionPlayerController>(GetController());IsValid(PC))
 	{
@@ -134,8 +141,51 @@ FRotator ALocomotionCharacter::GetFixedAimRotation() const
 		const FVector2D OutRange(-90.f, 0.f);
 		AimRotation.Pitch = FMath::GetMappedRangeValueClamped(InRange, OutRange, AimRotation.Pitch); //this will overwrite our AimRotation
 	}
-	return AimRotation; //Fixed Value
-	
+	return AimRotation; //Fixed Value	
+}
+
+void ALocomotionCharacter::PlayFootstep(EFootstepType StepType)
+{
+	if (GetNetMode() == NM_DedicatedServer) return; // NEW: a dedicated server has no audio, skip the work
+    const USkeletalMeshComponent* MeshComp = GetMesh(); // NEW
+    if (!IsValid(MeshComp)) return; // NEW: safety check
+
+    const FVector FootL = MeshComp->GetSocketLocation(TEXT("foot_l")); // NEW: left foot world position
+    const FVector FootR = MeshComp->GetSocketLocation(TEXT("foot_r")); // NEW: right foot world position
+    FVector ContactPoint = (FootL.Z <= FootR.Z) ? FootL : FootR; // NEW: the lower foot is the one that just landed
+    if (StepType == EFootstepType::LandLight || StepType == EFootstepType::LandHeavy) // NEW: two-footed impact
+    {
+        ContactPoint = (FootL + FootR) * 0.5f; // NEW: play landings between the feet
+    }
+
+    FHitResult Hit; // NEW
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(FootstepTrace), true, this); // NEW: ignore our own capsule and mesh
+    Params.bReturnPhysicalMaterial = true; // NEW: required to get the surface type back
+    const FVector Start = ContactPoint + FVector(0.f, 0.f, 20.f); // NEW: start slightly above the foot
+    const FVector End = ContactPoint - FVector(0.f, 0.f, FootstepTraceLength); // NEW: look down for the ground
+    if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params)) return; // NEW: no ground, no sound
+
+    const EPhysicalSurface Surface = UPhysicalMaterial::DetermineSurfaceType(Hit.PhysMaterial.Get()); // NEW: which surface we hit
+    USoundBase* Sound = DefaultFootstepSound; // NEW: fallback
+    if (const TObjectPtr<USoundBase>* Found = FootstepSounds.Find(Surface)) // NEW: look up this surface's cue
+    {
+        Sound = *Found; // NEW
+    }
+    if (!IsValid(Sound)) return; // NEW: nothing assigned
+
+    float Volume = 1.f; // NEW: loudness by step type
+    switch (StepType) // NEW
+    {
+        case EFootstepType::Crouch:    Volume = 0.4f; break; // NEW: quiet
+        case EFootstepType::Walk:      Volume = 0.7f; break; // NEW
+        case EFootstepType::Jog:       Volume = 1.0f; break; // NEW
+        case EFootstepType::Scuff:     Volume = 0.6f; break; // NEW
+        case EFootstepType::LandLight: Volume = 1.0f; break; // NEW
+        case EFootstepType::LandHeavy: Volume = 1.3f; break; // NEW
+        default: break; // NEW
+    }
+
+    UGameplayStatics::PlaySoundAtLocation(this, Sound, Hit.ImpactPoint, Volume, 1.f, 0.f, FootstepAttenuation); // NEW: positional sound at the contact point
 }
 
 void ALocomotionCharacter::Multicast_Dodge_Implementation(UAnimMontage* Montage)
@@ -148,8 +198,7 @@ void ALocomotionCharacter::Input_Aim_Pressed()
 {
 	if (!IsValid(Combat)) return;
 	Combat->Initiate_Aim_Pressed();
-	OnAim(true); //pressing right mouse button
-	
+	OnAim(true); //pressing right mouse button	
 }
 
 void ALocomotionCharacter::Input_Aim_Released()
@@ -161,15 +210,27 @@ void ALocomotionCharacter::Input_Aim_Released()
 
 void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 {
-	const bool bIsAiming = IsValid(Combat) && Combat->bAiming; // NEW: turn in place only applies while aiming (bAiming is replicated, so this works on all machines)
-	if (!bIsAiming) // NEW: not aiming = free camera orbit, no turn in place
+	const bool bIsAiming = IsValid(Combat) && Combat->bAiming; //turn in place only applies while aiming (bAiming is replicated)
+	if (bWasAimingLastFrame && !bIsAiming) // NEW: aiming was just released 
 	{
-		StartingAimRotation = FRotator(0.f, GetActorRotation().Yaw, 0.f); // NEW: track where the BODY faces, so pressing aim measures camera vs body
-		AO_Yaw = 0.f; // NEW: no root offset while not aiming
-		InterpAO_Yaw = 0.f; // NEW: clear any leftover interpolation
-		TurningStatus = ETurningInPlace::NotTurning; // NEW: never report a turn while not aiming
+		if (HasAuthority() || IsLocallyControlled()) // NEW: owner and server set rotation; other clients receive it through replication
+		{
+			FRotator BodyRotation = GetActorRotation(); // NEW: capsule currently faces the camera
+			BodyRotation.Yaw += AO_Yaw; // NEW: add the root-bone offset so the capsule matches where the body visibly faces
+			SetActorRotation(BodyRotation); // NEW: capsule now lines up with the mesh, so zeroing AO_Yaw causes no pop
+		}
+	}
+	bWasAimingLastFrame = bIsAiming; // NEW: remember for next frame
+
+	if (!bIsAiming) // unchanged: your existing not-aiming branch	
+	{
+		StartingAimRotation = FRotator(0.f, GetActorRotation().Yaw, 0.f); // track where the BODY faces, so pressing aim measures camera vs body
+		AO_Yaw = 0.f; // no root offset while not aiming
+		InterpAO_Yaw = 0.f; // clear any leftover interpolation
+		TurningStatus = ETurningInPlace::NotTurning; // never report a turn while not aiming
 		return;
 	}
+	
 	//Get velocity, see if its zero
 	FVector Velocity = GetVelocity();
 	Velocity.Z = 0.f;
@@ -228,6 +289,18 @@ void ALocomotionCharacter::TurnInPlace(float DeltaTime)
 void ALocomotionCharacter::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	
+	if (const UCharacterMovementComponent* CMC = GetCharacterMovement()) // NEW: safety check
+	{
+		const FVector CurrentAccel = CMC->GetCurrentAcceleration(); // NEW: real acceleration (valid on owner and server only)
+		if (HasAuthority()) // NEW: the server publishes it for everyone else
+		{
+			ReplicatedAcceleration = CurrentAccel; // NEW: replicated to simulated proxies
+		}
+		const bool bHasRealAccel = IsLocallyControlled() || HasAuthority(); // NEW: these machines have true acceleration
+		AnimAcceleration = bHasRealAccel ? CurrentAccel : FVector(ReplicatedAcceleration); // NEW: other clients use the replicated copy
+		AnimAcceleration.Z = 0.f; // NEW: ground movement only
+	}	
 	CalculateTurnInPlaceParameters(DeltaTime);
 }
 
@@ -244,8 +317,8 @@ void ALocomotionCharacter::SetupPlayerInputComponent(class UInputComponent* Play
 
 	LocoInputComponent->BindAction(AimWeaponAction, ETriggerEvent::Started, this, &ThisClass::Input_Aim_Pressed);
 	LocoInputComponent->BindAction(AimWeaponAction, ETriggerEvent::Completed, this, &ThisClass::Input_Aim_Released);
-	
 }
+
 
 void ALocomotionCharacter::OnRep_PlayerState()
 {
