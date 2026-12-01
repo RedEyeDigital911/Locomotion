@@ -46,7 +46,7 @@ private:
 	UPROPERTY( EditAnywhere, Category = "LOCO|Input")
 	TObjectPtr<UInputAction> JumpAction;
 
-	UPROPERTY( EditDefaultsOnly, Category = "LOCO|Input")
+	UPROPERTY( EditAnywhere, Category = "LOCO|Input")
 	TObjectPtr<UInputAction> JogAction;
 	
 	UPROPERTY( EditDefaultsOnly, Category = "LOCO|Input")

@@ -36,9 +36,15 @@ public:
 		
 	bool IsDodging() const; // true while any dodge montage is playing
 	
+	bool bWasAimingLastFrame = false; //detects the frame aiming switches off	
 	UFUNCTION(BlueprintCallable)
 	FRotator GetFixedAimRotation() const;
 	
+	UPROPERTY(BlueprintReadOnly, Category = "L0CO|Movement")
+	FVector AnimAcceleration = FVector::ZeroVector; // input acceleration (intent); used for pivot detection
+	
+	UFUNCTION(BlueprintCallable, Category = "LOCO|Footsteps") // NEW: called from the ABP notify events
+	void PlayFootstep(EFootstepType StepType); // NEW: trace under the contact foot and play the surface sound
 	
 protected:
 	/** Camera boom positioning the camera behind the character */
@@ -69,16 +75,16 @@ protected:
 	void Server_Dodge(float Forward, float Right); // server-side dodge request
 	
 	UFUNCTION(NetMulticast, Reliable) // runs on the server and every client
-	void Multicast_Dodge(UAnimMontage* Montage); // NEW: plays the dodge on other players' copies Int32?
+	void Multicast_Dodge(UAnimMontage* Montage); //plays the dodge on other players' copies Int32?
 	
-	UPROPERTY(EditDefaultsOnly, Category = "CB|Dodge") // assign in the Blueprint defaults
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Dodge") // assign in the Blueprint defaults
 	TObjectPtr<UAnimMontage> DodgeForwardMontage; // root motion forward roll
-	UPROPERTY(EditDefaultsOnly, Category = "CB|Dodge") // NEW
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Dodge")
 	TObjectPtr<UAnimMontage> DodgeBackMontage; // root motion back roll
-	UPROPERTY(EditDefaultsOnly, Category = "CB|Dodge")
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Dodge")
 	TObjectPtr<UAnimMontage> DodgeLeftMontage; // root motion left roll
-	UPROPERTY(EditDefaultsOnly, Category = "CB|Dodge") // NEW
-	TObjectPtr<UAnimMontage> DodgeRightMontage; // NEW: root motion right roll
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Dodge")
+	TObjectPtr<UAnimMontage> DodgeRightMontage; // root motion right roll
 	
 private:
 	
@@ -94,4 +100,19 @@ private:
 	
 	UPROPERTY(EditAnywhere, Category = "LOCO|Input")
 	TObjectPtr<UInputAction> AimWeaponAction;
+	
+	UPROPERTY(Replicated) // sent from server to other clients only (see COND_SimulatedOnly)
+	FVector_NetQuantize10 ReplicatedAcceleration; //compressed acceleration for simulated proxies, which have none of their own
+	
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Footsteps") // NEW: assign cues per surface in BP
+	TMap<TEnumAsByte<EPhysicalSurface>, TObjectPtr<USoundBase>> FootstepSounds; // NEW: surface → sound cue
+
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Footsteps") // NEW
+	TObjectPtr<USoundBase> DefaultFootstepSound; // NEW: used when the surface has no entry (e.g. Concrete)
+
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Footsteps") // NEW
+	TObjectPtr<USoundAttenuation> FootstepAttenuation; // NEW: your Default Attenuation, makes steps positional
+
+	UPROPERTY(EditDefaultsOnly, Category = "LOCO|Footsteps") // NEW
+	float FootstepTraceLength = 50.f; // NEW: how far below the foot to look for ground
 };
