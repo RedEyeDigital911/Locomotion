@@ -52,14 +52,15 @@ void UCombatComponent::Local_Aim(bool bPressed)
 {
 	bAiming = bPressed;	
 	
-	if (ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner())) //component lives on the character
+	if (ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner())) 
 	{
-		if (UCharacterMovementComponent* CMC = OwnerCharacter->GetCharacterMovement()) // get its movement component
+		const bool bMoving = OwnerCharacter->GetVelocity().Size2D() > 10.f; // NEW: same threshold as ShouldMove; velocity is valid on owner and server
+		if (UCharacterMovementComponent* CMC = OwnerCharacter->GetCharacterMovement()) 
 		{
 			CMC->bOrientRotationToMovement = !bAiming; // not aiming = turn toward movement (free camera orbit at idle)
-			CMC->bUseControllerDesiredRotation = false; // aiming = turn smoothly toward the camera, so A/D/S strafe
+			CMC->bUseControllerDesiredRotation = bAiming && bMoving;  // CHANGED: smooth turn only when aiming WHILE moving
 		}
-		OwnerCharacter->bUseControllerRotationYaw = bAiming; // NEW: aiming = capsule matches camera yaw instantly (shooter behavior); runs on owner + server
+		OwnerCharacter->bUseControllerRotationYaw = bAiming && !bMoving; // CHANGED: standing still = instant lock on the very first frame (turn in place needs this)
 	}
 	OnAimingStatusChanged.Broadcast(bAiming);
 }

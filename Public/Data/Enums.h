@@ -34,3 +34,11 @@ enum class EFootstepType : uint8 // what kind of step the notify reports
     LandLight UMETA(DisplayName = "Land Light"), 
     LandHeavy UMETA(DisplayName = "Land Heavy"),
 };
+
+
+UENUM(BlueprintType) 
+enum class ELandState : uint8
+{
+	Light UMETA(DisplayName = "Light"), // ordinary jumps
+	Heavy  UMETA(DisplayName = "Heavy") //long falls
+};

@@ -60,7 +60,6 @@ ALocomotionCharacter::ALocomotionCharacter()
 	
 	// Replication
 	bReplicates = true;
-
 }
 
 void ALocomotionCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -73,12 +72,45 @@ void ALocomotionCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 	
-	GetMesh()->AddTickPrerequisiteActor(this); // NEW: the mesh (and its ABP) updates after this character's Tick,it always reads AO_Yaw from the same frame
+	GetMesh()->AddTickPrerequisiteActor(this); //the mesh (and its ABP) updates after this character's Tick,it always reads AO_Yaw from the same frame
 	
 	if (ALocomotionPlayerController* PC = Cast<ALocomotionPlayerController>(GetController());IsValid(PC))
 	{
 		PC->bPawnAlive = true;
 	}
+}
+
+
+void ALocomotionCharacter::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	
+	if (const UCharacterMovementComponent* CMC = GetCharacterMovement()) // safety check
+	{
+		const FVector CurrentAccel = CMC->GetCurrentAcceleration(); // real acceleration (valid on owner and server only)
+		if (HasAuthority()) // the server publishes it for everyone else
+		{
+			ReplicatedAcceleration = CurrentAccel; // replicated to simulated proxies
+		}
+		const bool bHasRealAccel = IsLocallyControlled() || HasAuthority(); // these machines have true acceleration
+		AnimAcceleration = bHasRealAccel ? CurrentAccel : FVector(ReplicatedAcceleration); // other clients use the replicated copy
+		AnimAcceleration.Z = 0.f; // ground movement only
+	}
+	
+	const bool bAimingNow = IsValid(Combat) && Combat->bAiming; // same aiming flag the ABP uses
+	if (bAimingNow && (HasAuthority() || IsLocallyControlled()) && IsValid(Controller)) // owner + server decide rotation; other clients get it replicated
+	{
+		const float YawGap = FMath::Abs(FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw, Controller->GetControlRotation().Yaw)); // how far the body faces from the camera
+		const bool bMoving = GetVelocity().Size2D() > 10.f; // same threshold as ShouldMove
+		const bool bSmoothTurn = bMoving && YawGap > 5.f; // moving and not yet facing the camera
+		bUseControllerRotationYaw = !bSmoothTurn; // instant lock once aligned or standing still (turn in place needs this)
+		if (UCharacterMovementComponent* MoveComp = GetCharacterMovement()) // non-const, so we can change the flag
+		{
+			MoveComp->bUseControllerDesiredRotation = bSmoothTurn; // smooth turn at Rotation Rate while catching up
+		}
+	}
+	
+	CalculateTurnInPlaceParameters(DeltaTime);
 }
 
 void ALocomotionCharacter::Dodge(float Forward, float Right)
@@ -131,6 +163,13 @@ bool ALocomotionCharacter::IsDodging() const
 	|| AnimInstance->Montage_IsPlaying(DodgeRightMontage); // true if any of the four is playing
 }
 
+void ALocomotionCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+	const float FallSpeed = FMath::Abs(GetVelocity().Z); // downward speed at impact
+	LandState = (FallSpeed >= HeavyLandSpeed) ? ELandState::Heavy : ELandState::Light; //  pick the land type	
+}
+
 FRotator ALocomotionCharacter::GetFixedAimRotation() const
 {
 	FRotator AimRotation = GetBaseAimRotation();
@@ -146,43 +185,43 @@ FRotator ALocomotionCharacter::GetFixedAimRotation() const
 
 void ALocomotionCharacter::PlayFootstep(EFootstepType StepType)
 {
-	if (GetNetMode() == NM_DedicatedServer) return; // NEW: a dedicated server has no audio, skip the work
-    const USkeletalMeshComponent* MeshComp = GetMesh(); // NEW
-    if (!IsValid(MeshComp)) return; // NEW: safety check
+	if (GetNetMode() == NM_DedicatedServer) return; // a dedicated server has no audio, skip the work
+    const USkeletalMeshComponent* MeshComp = GetMesh(); 
+    if (!IsValid(MeshComp)) return; // safety check
 
-    const FVector FootL = MeshComp->GetSocketLocation(TEXT("foot_l")); // NEW: left foot world position
-    const FVector FootR = MeshComp->GetSocketLocation(TEXT("foot_r")); // NEW: right foot world position
-    FVector ContactPoint = (FootL.Z <= FootR.Z) ? FootL : FootR; // NEW: the lower foot is the one that just landed
-    if (StepType == EFootstepType::LandLight || StepType == EFootstepType::LandHeavy) // NEW: two-footed impact
+    const FVector FootL = MeshComp->GetSocketLocation(TEXT("foot_l")); // left foot world position
+    const FVector FootR = MeshComp->GetSocketLocation(TEXT("foot_r")); // right foot world position
+    FVector ContactPoint = (FootL.Z <= FootR.Z) ? FootL : FootR; // the lower foot is the one that just landed
+    if (StepType == EFootstepType::LandLight || StepType == EFootstepType::LandHeavy) // two-footed impact
     {
-        ContactPoint = (FootL + FootR) * 0.5f; // NEW: play landings between the feet
+        ContactPoint = (FootL + FootR) * 0.5f; // play landings between the feet
     }
 
-    FHitResult Hit; // NEW
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(FootstepTrace), true, this); // NEW: ignore our own capsule and mesh
-    Params.bReturnPhysicalMaterial = true; // NEW: required to get the surface type back
-    const FVector Start = ContactPoint + FVector(0.f, 0.f, 20.f); // NEW: start slightly above the foot
-    const FVector End = ContactPoint - FVector(0.f, 0.f, FootstepTraceLength); // NEW: look down for the ground
-    if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params)) return; // NEW: no ground, no sound
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(FootstepTrace), true, this); // ignore our own capsule and mesh
+    Params.bReturnPhysicalMaterial = true; //  required to get the surface type back
+    const FVector Start = ContactPoint + FVector(0.f, 0.f, 20.f); // start slightly above the foot
+    const FVector End = ContactPoint - FVector(0.f, 0.f, FootstepTraceLength); // look down for the ground
+    if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params)) return; // no ground, no sound
 
-    const EPhysicalSurface Surface = UPhysicalMaterial::DetermineSurfaceType(Hit.PhysMaterial.Get()); // NEW: which surface we hit
-    USoundBase* Sound = DefaultFootstepSound; // NEW: fallback
-    if (const TObjectPtr<USoundBase>* Found = FootstepSounds.Find(Surface)) // NEW: look up this surface's cue
+    const EPhysicalSurface Surface = UPhysicalMaterial::DetermineSurfaceType(Hit.PhysMaterial.Get()); // which surface we hit
+    USoundBase* Sound = DefaultFootstepSound; // fallback
+    if (const TObjectPtr<USoundBase>* Found = FootstepSounds.Find(Surface)) // look up this surface's cue
     {
-        Sound = *Found; // NEW
+        Sound = *Found;
     }
-    if (!IsValid(Sound)) return; // NEW: nothing assigned
+    if (!IsValid(Sound)) return; // nothing assigned
 
-    float Volume = 1.f; // NEW: loudness by step type
-    switch (StepType) // NEW
+    float Volume = 1.f; //loudness by step type
+    switch (StepType)
     {
-        case EFootstepType::Crouch:    Volume = 0.4f; break; // NEW: quiet
-        case EFootstepType::Walk:      Volume = 0.7f; break; // NEW
-        case EFootstepType::Jog:       Volume = 1.0f; break; // NEW
-        case EFootstepType::Scuff:     Volume = 0.6f; break; // NEW
-        case EFootstepType::LandLight: Volume = 1.0f; break; // NEW
-        case EFootstepType::LandHeavy: Volume = 1.3f; break; // NEW
-        default: break; // NEW
+        case EFootstepType::Crouch:    Volume = 0.4f; break; //  quiet
+        case EFootstepType::Walk:      Volume = 0.7f; break; // medium
+        case EFootstepType::Jog:       Volume = 1.0f; break; // louder
+        case EFootstepType::Scuff:     Volume = 0.6f; break; 
+        case EFootstepType::LandLight: Volume = 1.0f; break; 
+        case EFootstepType::LandHeavy: Volume = 1.3f; break; 
+        default: break;
     }
 
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Hit.ImpactPoint, Volume, 1.f, 0.f, FootstepAttenuation); // NEW: positional sound at the contact point
@@ -220,7 +259,7 @@ void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 			SetActorRotation(BodyRotation); // NEW: capsule now lines up with the mesh, so zeroing AO_Yaw causes no pop
 		}
 	}
-	bWasAimingLastFrame = bIsAiming; // NEW: remember for next frame
+	bWasAimingLastFrame = bIsAiming; // remember for next frame
 
 	if (!bIsAiming) // unchanged: your existing not-aiming branch	
 	{
@@ -254,7 +293,8 @@ void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 	if (Speed > 0.f || bIsInAir) //if running or jumping
 	{
 		StartingAimRotation = FRotator(0.f, GetBaseAimRotation().Yaw, 0.f); //reset initial aim rotation to the current actual aim rotation
-		AO_Yaw = 0.f;
+		AO_Yaw = FMath::FInterpTo(-AO_Yaw, 0.f, DeltaTime, AOYawReturnSpeed); // CHANGED: was AO_Yaw = 0.f (snap). -AO_Yaw undoes last frame's end-of-function flip, then eases the legs to facing
+		//AO_Yaw = 0.f;
 		
 		FRotator AimRotation = GetBaseAimRotation();
 		FRotator MovementRotation = UKismetMathLibrary::MakeRotFromX(GetVelocity());
@@ -263,6 +303,7 @@ void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 	}
 	AO_Yaw *= -1.f; //makes sure AO_Yaw is not backwards
 }
+
 
 void ALocomotionCharacter::TurnInPlace(float DeltaTime)
 {
@@ -284,24 +325,6 @@ void ALocomotionCharacter::TurnInPlace(float DeltaTime)
 			StartingAimRotation = FRotator(0.f, GetBaseAimRotation().Yaw, 0.f); //reset initial aim rotation to our actual aim rotation
 		}
 	}
-}
-
-void ALocomotionCharacter::Tick(float DeltaTime)
-{
-	Super::Tick(DeltaTime);
-	
-	if (const UCharacterMovementComponent* CMC = GetCharacterMovement()) // NEW: safety check
-	{
-		const FVector CurrentAccel = CMC->GetCurrentAcceleration(); // NEW: real acceleration (valid on owner and server only)
-		if (HasAuthority()) // NEW: the server publishes it for everyone else
-		{
-			ReplicatedAcceleration = CurrentAccel; // NEW: replicated to simulated proxies
-		}
-		const bool bHasRealAccel = IsLocallyControlled() || HasAuthority(); // NEW: these machines have true acceleration
-		AnimAcceleration = bHasRealAccel ? CurrentAccel : FVector(ReplicatedAcceleration); // NEW: other clients use the replicated copy
-		AnimAcceleration.Z = 0.f; // NEW: ground movement only
-	}	
-	CalculateTurnInPlaceParameters(DeltaTime);
 }
 
 void ALocomotionCharacter::PossessedBy(AController* EventController)
