@@ -71,11 +71,12 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "LOCO|TurnInPlace")
 	float AO_Yaw; //stores AO_Yaw
 	
-	UPROPERTY(EditAnywhere, Category="Turn In Place") // NEW: tunable in the editor
-	float AOYawReturnSpeed = 10.f;                    // NEW: how fast the legs ease to facing when movement starts while aiming
+	UPROPERTY(EditAnywhere, Category="Turn In Place") 
+	float AOYawReturnSpeed = 3.f;   // NEW: how fast the legs ease to facing when movement starts while aiming
 	
 	UPROPERTY(BlueprintReadOnly, Category = "L0CO|Strafing")
 	float MovementOffsetYaw;
+	
 	
 	UPROPERTY(BlueprintReadOnly, Category = "LOCO|TurnInPlace")
 	ETurningInPlace TurningStatus = ETurningInPlace::NotTurning;
