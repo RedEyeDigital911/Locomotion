@@ -4,7 +4,6 @@
 
 #include "Data/Enums.h"
 #include "EnhancedInputComponent.h"
-#include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -73,13 +72,12 @@ void ALocomotionCharacter::BeginPlay()
 	Super::BeginPlay();
 	
 	GetMesh()->AddTickPrerequisiteActor(this); //the mesh (and its ABP) updates after this character's Tick,it always reads AO_Yaw from the same frame
-	
+		
 	if (ALocomotionPlayerController* PC = Cast<ALocomotionPlayerController>(GetController());IsValid(PC))
 	{
 		PC->bPawnAlive = true;
 	}
 }
-
 
 void ALocomotionCharacter::Tick(float DeltaTime)
 {
@@ -108,8 +106,7 @@ void ALocomotionCharacter::Tick(float DeltaTime)
 		{
 			MoveComp->bUseControllerDesiredRotation = bSmoothTurn; // smooth turn at Rotation Rate while catching up
 		}
-	}
-	
+	}	
 	CalculateTurnInPlaceParameters(DeltaTime);
 }
 
@@ -275,10 +272,11 @@ void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 	Velocity.Z = 0.f;
 	float Speed = Velocity.Size(); //or use Size2d and you don't have to zero out the Z
 	bool bIsInAir = GetCharacterMovement()->IsFalling();	// See if we are falling
+	const FRotator AimSource = IsValid(Controller) ? Controller->GetControlRotation() : GetBaseAimRotation(); // NEW: control rotation (what the capsule follows), not the lagged camera view; remote copies with no controller fall back as before	
 	
-	if (Speed == 0.f && !bIsInAir) 	// if standing still and not jumping
+	if (Speed == 0.f && !bIsInAir) 	//standing branch
 	{
-		FRotator CurrentAimRotation(0.f, GetBaseAimRotation().Yaw, 0.f); //get current aim rotation
+		FRotator CurrentAimRotation(0.f, AimSource.Yaw, 0.f); //get current aim rotation
 		FRotator DeltaAimRotation = UKismetMathLibrary::NormalizedDeltaRotator(CurrentAimRotation, StartingAimRotation); //get delta aim rotation, starting set in beginplay
 		AO_Yaw = DeltaAimRotation.Yaw;  // Store the Yaw of the delta aim rotation (AO_Yaw0
 		
@@ -290,9 +288,9 @@ void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 		TurnInPlace(DeltaTime); // interpolates the InterpAO_Yaw value to zero
 	}
 		
-	if (Speed > 0.f || bIsInAir) //if running or jumping
+	if (Speed > 0.f || bIsInAir) //moving branch
 	{
-		StartingAimRotation = FRotator(0.f, GetBaseAimRotation().Yaw, 0.f); //reset initial aim rotation to the current actual aim rotation
+		StartingAimRotation = FRotator(0.f, AimSource.Yaw, 0.f); //reset initial aim rotation to the current actual aim rotation
 		AO_Yaw = FMath::FInterpTo(-AO_Yaw, 0.f, DeltaTime, AOYawReturnSpeed); // CHANGED: was AO_Yaw = 0.f (snap). -AO_Yaw undoes last frame's end-of-function flip, then eases the legs to facing
 		//AO_Yaw = 0.f;
 		
@@ -303,7 +301,6 @@ void ALocomotionCharacter::CalculateTurnInPlaceParameters(float DeltaTime)
 	}
 	AO_Yaw *= -1.f; //makes sure AO_Yaw is not backwards
 }
-
 
 void ALocomotionCharacter::TurnInPlace(float DeltaTime)
 {
@@ -341,7 +338,6 @@ void ALocomotionCharacter::SetupPlayerInputComponent(class UInputComponent* Play
 	LocoInputComponent->BindAction(AimWeaponAction, ETriggerEvent::Started, this, &ThisClass::Input_Aim_Pressed);
 	LocoInputComponent->BindAction(AimWeaponAction, ETriggerEvent::Completed, this, &ThisClass::Input_Aim_Released);
 }
-
 
 void ALocomotionCharacter::OnRep_PlayerState()
 {
