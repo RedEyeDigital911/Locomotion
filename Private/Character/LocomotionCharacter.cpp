@@ -160,13 +160,6 @@ bool ALocomotionCharacter::IsDodging() const
 	|| AnimInstance->Montage_IsPlaying(DodgeRightMontage); // true if any of the four is playing
 }
 
-void ALocomotionCharacter::Landed(const FHitResult& Hit)
-{
-	Super::Landed(Hit);
-	const float FallSpeed = FMath::Abs(GetVelocity().Z); // downward speed at impact
-	LandState = (FallSpeed >= HeavyLandSpeed) ? ELandState::Heavy : ELandState::Light; //  pick the land type	
-}
-
 FRotator ALocomotionCharacter::GetFixedAimRotation() const
 {
 	FRotator AimRotation = GetBaseAimRotation();
@@ -189,7 +182,7 @@ void ALocomotionCharacter::PlayFootstep(EFootstepType StepType)
     const FVector FootL = MeshComp->GetSocketLocation(TEXT("foot_l")); // left foot world position
     const FVector FootR = MeshComp->GetSocketLocation(TEXT("foot_r")); // right foot world position
     FVector ContactPoint = (FootL.Z <= FootR.Z) ? FootL : FootR; // the lower foot is the one that just landed
-    if (StepType == EFootstepType::LandLight || StepType == EFootstepType::LandHeavy) // two-footed impact
+    if (StepType == EFootstepType::Land) // two-footed impact
     {
         ContactPoint = (FootL + FootR) * 0.5f; // play landings between the feet
     }
@@ -216,8 +209,8 @@ void ALocomotionCharacter::PlayFootstep(EFootstepType StepType)
         case EFootstepType::Walk:      Volume = 0.7f; break; // medium
         case EFootstepType::Jog:       Volume = 1.0f; break; // louder
         case EFootstepType::Scuff:     Volume = 0.6f; break; 
-        case EFootstepType::LandLight: Volume = 1.0f; break; 
-        case EFootstepType::LandHeavy: Volume = 1.3f; break; 
+        case EFootstepType::Land:      Volume = 1.3f; break; 
+       
         default: break;
     }
 
