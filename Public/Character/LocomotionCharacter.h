@@ -35,20 +35,13 @@ public:
 	void Dodge(float Forward, float Right); // entry point, called on the owning client
 	bool IsDodging() const; // true while any dodge montage is playing
 	bool bWasAimingLastFrame = false; //detects the frame aiming switches off
-	virtual void Landed(const FHitResult& Hit) override;
-	
+		
 	UFUNCTION(BlueprintCallable)
 	FRotator GetFixedAimRotation() const;
 	
 	UPROPERTY(BlueprintReadOnly, Category = "L0CO|Movement")
 	FVector AnimAcceleration = FVector::ZeroVector; // input acceleration (intent); used for pivot detection
 	
-	UPROPERTY(BlueprintReadOnly, Category = "Animation") // the ABP reads this through Property Access
-	ELandState LandState = ELandState::Light; // result of the last landing
-
-	UPROPERTY(EditDefaultsOnly, Category = "Animation") // tunable in the Blueprint defaults
-	float HeavyLandSpeed = 900.f;
-		
 	UFUNCTION(BlueprintCallable, Category = "LOCO|Footsteps") // called from the ABP notify events
 	void PlayFootstep(EFootstepType StepType); //trace under the contact foot and play the surface sound
 	
@@ -76,8 +69,7 @@ protected:
 	
 	UPROPERTY(BlueprintReadOnly, Category = "L0CO|Strafing")
 	float MovementOffsetYaw;
-	
-	
+		
 	UPROPERTY(BlueprintReadOnly, Category = "LOCO|TurnInPlace")
 	ETurningInPlace TurningStatus = ETurningInPlace::NotTurning;
 	
